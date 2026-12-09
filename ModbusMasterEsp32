@@ -1,0 +1,152 @@
+/*
+  ESP32 MODBUS RTU MASTER
+  -----------------------
+  Polls addressable smoke detector node at Modbus address 1.
+
+  Slave:
+    Coil 0 -> Smoke Alarm
+    Coil 1 -> Fault/Tamper
+    Hreg 0 -> Slave Address
+    Hreg 1 -> Uptime seconds
+
+  RS485:
+    MAX485 DI -> ESP32 GPIO17 (TX2)
+    MAX485 RO -> ESP32 GPIO16 (RX2)
+    MAX485 DE + RE -> ESP32 GPIO4
+
+  Serial:
+    9600 baud
+    8 data bits
+    No parity
+    1 stop bit
+*/
+
+#include <ModbusMaster.h>
+#include <HardwareSerial.h>
+
+// --------------------------------------------------
+// RS485 pins
+// --------------------------------------------------
+
+#define RS485_RX 17
+#define RS485_TX 16
+#define RS485_DE_RE 4
+
+HardwareSerial RS485(2);
+ModbusMaster node;
+
+// --------------------------------------------------
+// Slave address
+// --------------------------------------------------
+
+#define SLAVE_ID 1
+
+// --------------------------------------------------
+// RS485 DE/RE control
+// --------------------------------------------------
+
+
+
+// --------------------------------------------------
+// Setup
+// --------------------------------------------------
+
+void setup()
+{
+  Serial.begin(115200);
+  pinMode(2,OUTPUT);
+
+
+  // Start UART2
+  RS485.begin(
+    9600,
+    SERIAL_8N1,
+    RS485_RX,
+    RS485_TX
+  );
+
+  // Set Modbus slave address
+  node.begin(SLAVE_ID, RS485);
+
+
+
+}
+
+// --------------------------------------------------
+// Read smoke detector
+// --------------------------------------------------
+
+void loop()
+{
+  uint8_t result;
+
+  bool smokeAlarm = false;
+  bool fault = false;
+
+  uint16_t slaveAddress = 1;
+  uint16_t uptime = 0;
+
+  // ------------------------------------------------
+  // Read Coil 0 and Coil 1
+  //
+  // Coil 0 = Smoke Alarm
+  // Coil 1 = Fault
+  // ------------------------------------------------
+
+  result = node.readCoils(0, 2);
+
+  if (result == node.ku8MBSuccess)
+  {
+    smokeAlarm = node.getResponseBuffer(0) & 0x01;
+    fault      = node.getResponseBuffer(0) & 0x02;
+
+    Serial.println("---- Smoke Detector ----");
+
+    Serial.print("Slave Address : ");
+    Serial.println(SLAVE_ID);
+
+    Serial.print("Smoke Alarm   : ");
+    Serial.println(smokeAlarm ? "ALARM" : "NORMAL");
+    digitalWrite(2, smokeAlarm ? HIGH : LOW);
+
+    Serial.print("Fault/Tamper  : ");
+    Serial.println(fault ? "FAULT" : "NORMAL");
+  }
+  else
+  {
+    Serial.print("Coil read failed. Error = 0x");
+    Serial.println(result, HEX);
+  }
+
+  // ------------------------------------------------
+  // Read Holding Registers
+  //
+  // Hreg 0 = Slave address
+  // Hreg 1 = Uptime seconds
+  // ------------------------------------------------
+
+  result = node.readHoldingRegisters(0, 2);
+
+  if (result == node.ku8MBSuccess)
+  {
+    slaveAddress = node.getResponseBuffer(0);
+    uptime       = node.getResponseBuffer(1);
+
+    Serial.print("Hreg Address  : ");
+    Serial.println(slaveAddress);
+
+    Serial.print("Uptime        : ");
+    Serial.print(uptime);
+    Serial.println(" sec");
+  }
+  else
+  {
+    Serial.print("Hreg read failed. Error = 0x");
+    Serial.println(result, HEX);
+  }
+
+  Serial.println("-------------------------");
+  Serial.println();
+
+  delay(1000);
+}
