@@ -1,0 +1,123 @@
+/*
+  ESP32 Modbus RTU SLAVE — Addressable Smoke Detector Node
+  ----------------------------------------------------------
+  - Reads its Modbus slave address (1-124) from an 8-bit DIP switch
+  - Reads the conventional smoke detector's alarm output (digital)
+  - Optionally reads a fault/tamper line
+  - Exposes status over Modbus RTU (RS485) to a master polling all 124 nodes
+
+  Library required: "ModbusRTU" by emelianov (modbus-esp8266)
+  Install via Arduino Library Manager -> search "ModbusRTU emelianov"
+
+  Wiring:
+  - MAX485 / RS485 module: DI->TX2(17), RO->RX2(16), DE&RE tied together -> GPIO4
+    (Use a 1/8-unit-load transceiver like SN65HVD82/MAX3471 if bus has >32 nodes)
+  - DIP switch (8 bits) -> GPIO 13,12,14,27,26,25,33,32 (all support INPUT_PULLUP)
+    Switch ON = connects pin to GND (active-low). Binary value = slave address (1-124).
+  - Smoke detector alarm output -> GPIO 5  (through pull-up, active LOW = alarm)
+  - Fault / tamper input      -> GPIO 18 (through pull-up, active LOW = fault)
+*/
+
+#include <ModbusRTU.h>
+#include <HardwareSerial.h>
+
+// ---------- Pin configuration ----------
+//#define RE_DE_PIN   4
+#define RXD2        17
+#define TXD2        16
+
+const int ADDR_PINS[7] = {14, 27, 26, 25, 33, 32,35}; // bit0..bit7
+#define SMOKE_PIN   34
+#define FAULT_PIN   18
+bool smoke;
+bool fault;
+
+unsigned long smokeLastChange = 0, faultLastChange = 0;
+bool smokeStable = false, faultStable = false;
+//bool smoke;
+// ---------- Modbus map ----------
+// Coil 0 = ALARM status (1 = smoke detected)
+// Coil 1 = FAULT status (1 = wiring/tamper fault)
+// Hreg 0 = readback of own address (diagnostic)
+// Hreg 1 = uptime seconds (diagnostic / "still alive" check)
+ModbusRTU mb;
+HardwareSerial RS485(2);
+
+uint8_t slaveId = 0;
+
+
+uint8_t readAddressFromDip() {
+  uint8_t addr = 0;
+  for (int i = 0; i < 7; i++) {
+    pinMode(ADDR_PINS[i], INPUT);
+    delay(1);
+    if (digitalRead(ADDR_PINS[i]) == LOW) addr |= (1 << i); // switch ON = bit set
+  }
+  return addr;
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(SMOKE_PIN, INPUT);
+  pinMode(FAULT_PIN, INPUT_PULLUP);
+  Serial.printf("START DIP ADDRESS");
+  slaveId = readAddressFromDip();
+  //slaveId=10;
+
+  // Guard against invalid/reserved addresses (0, or >124 for your network)
+  if (slaveId == 0 || slaveId > 128) {
+    // Park the node in a safe, clearly-broken state instead of colliding
+    // with another device or the broadcast address.
+    Serial.printf("INVALID DIP ADDRESS (%u). Halting Modbus, check switches.\n", slaveId);
+    while (true) { delay(1000); } // won't join the bus — fix DIP switch and reset
+  }
+
+  RS485.begin(9600, SERIAL_8N1, RXD2, TXD2);
+  mb.begin(&RS485);
+  mb.slave(slaveId);
+
+  mb.addCoil(0);
+  mb.addCoil(1);
+  mb.addHreg(0);
+  mb.addHreg(1);
+  mb.Hreg(0, slaveId);
+
+  Serial.printf("Node online. Modbus slave address = %u\n", slaveId);
+}
+
+// simple debounce for smoke line
+bool debounceRead(int pin, unsigned long &lastChange, bool &stableState, unsigned long debounceMs = 100) {
+  bool raw = (digitalRead(pin) == LOW); // active low
+  static bool lastRaw = raw;
+  if (raw != lastRaw) {
+    lastChange = millis();
+    lastRaw = raw;
+  }
+  if (millis() - lastChange > debounceMs) {
+    stableState = raw;
+  }
+  return stableState;
+}
+
+
+
+void loop() {
+  mb.task();
+  yield();
+
+  //smoke = debounceRead(SMOKE_PIN, smokeLastChange, smokeStable);
+  fault = debounceRead(FAULT_PIN, faultLastChange, faultStable);
+  int SmokeValue = (analogRead(SMOKE_PIN));
+  Serial.printf("SmokeValue = %u\n", SmokeValue);
+   if(SmokeValue >500){smoke = 0;} 
+   else{
+    smoke = 1;
+   }
+Serial.printf("smoke = %u\n", smoke);
+  
+  mb.Coil(0, smoke);
+  mb.Coil(1, fault);
+  mb.Hreg(1, millis() / 1000);
+  delay(1000);
+}
